@@ -25,6 +25,12 @@ import Foundation
 ///       Touching an output column shows its mix.
 /// v0.15 Active buttons of an input column are filled with the colour of that column.
 /// v0.16 48V switched on is red in every column, whatever the colour of the column.
+/// v0.17 Four separate playback strips, PB 1 to PB 4. On PHONES each one sits CENTER, LEFT or RIGHT.
+///       COPY TO copies the faders and mutes of the mix on screen into another mix.
+/// v0.18 Each playback strip has a name and a column colour too, set by touching its header.
+/// v0.19 Ready for the App Store: named SimpleBabyMix, iPad only, privacy manifest.
+///       LOAD asks first when an output would go up by more than 10 dB (with the 48V question in the same alert).
+///       Incoming SysEx is capped at 1024 bytes. The 48V write test of Diagnostics is in debug builds only.
 nonisolated enum ProbeVersion {
-    static let current = "v0.16"
+    static let current = "v0.19"
 }
