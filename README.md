@@ -1,12 +1,14 @@
-# OliSimpleRME
+# SimpleBabyMix
 
 A small iPad mixer for the **RME Babyface Pro FS** in class-compliant mode, made to sit next to **Loopy Pro** on stage. It replaces TotalMix FX for the handful of settings a solo looping rig needs, and nothing more.
 
-![The mixer, full screen](docs/screenshot-mixer.png)
+Formerly named OliSimpleRME. Support and privacy page: https://olivierpersogit.github.io/SimpleBabyMix/
+
+![The mixer, full screen (screenshot from v0.16)](docs/screenshot-mixer.png)
 
 Side by side with Loopy Pro:
 
-![OliSimpleRME next to Loopy Pro](docs/screenshot-with-loopy-pro.png)
+![The app next to Loopy Pro](docs/screenshot-with-loopy-pro.png)
 
 > Personal project, shared as a starting point. Not affiliated with or endorsed by RME. It was tested on one Babyface Pro FS only. Use it at your own risk, and take care with 48V: phantom power can damage gear that is not built for it.
 
@@ -21,8 +23,10 @@ Side by side with Loopy Pro:
 - No input faders: inputs go to the iPad over USB, and monitoring happens in Loopy Pro
 
 **Playback (what the iPad sends back)**
-- Two stereo pairs, PB 1/2 and PB 3/4, each with fader, meter and mute (the fader position is remembered)
-- On the mono outputs, each pair can send L + R, left only or right only
+- Four separate strips, PB 1 to PB 4, each with fader, meter and mute (the fader position is remembered)
+- In the PHONES mix, each strip sits CENTER, LEFT or RIGHT
+- A name and a column colour per strip
+- COPY TO copies the faders and mutes of the mix on screen to another mix, or to both others
 
 **Outputs**
 - OUT 1 (XLR 1), OUT 2 (XLR 2) and PHONES (stereo): level, meter, mute
@@ -33,6 +37,7 @@ Side by side with Loopy Pro:
 - Pick a slot, then LOAD sends it to the unit and SAVE stores into it
 - Nothing is sent at launch, so opening the app never overwrites a TotalMix setup
 - Recalling a scene that would switch 48V on asks for confirmation first
+- LOAD also asks first when an output would get more than 10 dB louder
 
 **Diagnostics**
 - Tap the version number: MIDI port pickers, raw state, meters as numbers, message log
@@ -47,8 +52,8 @@ Side by side with Loopy Pro:
 ## Build it
 
 1. You need a Mac with **Xcode 27** or later (the project uses the new `project.xcproj` format) and an iPad on **iPadOS 26** or later.
-2. Open `BabyfaceProbe.xcodeproj`. (The Xcode project kept its working name; the app shows up as OliSimpleRME.)
-3. In the target's *Signing & Capabilities*, choose your own team.
+2. Open `BabyfaceProbe.xcodeproj`. (The Xcode project kept its working name; the app shows up as SimpleBabyMix.)
+3. In the target's *Signing & Capabilities*, choose your own team and your own bundle identifier.
 4. Connect the iPad, pick it as the destination and press Run.
 5. Put the Babyface Pro FS in class-compliant mode and plug it into the iPad. The app talks to it on the unit's **MIDI port 2**; if it does not connect, open Diagnostics and select port 2 for both source and destination.
 
