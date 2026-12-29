@@ -41,8 +41,10 @@ struct DiagnosticsView: View {
                         row("Line gain 3 / 4", "\(halfDB(s.lineGainHalfDB.three)) / \(halfDB(s.lineGainHalfDB.four))")
                         row("Pad 1 / 2", "\(onOff(s.pad.one)) / \(onOff(s.pad.two))")
                         row("Line 3 / 4 sensitivity", "\(sens(s.lineSensitivityPlus4.three)) / \(sens(s.lineSensitivityPlus4.four))")
-                        row("48V 1 / 2 (unverified bits)", "\(onOff(s.phantom.one)) / \(onOff(s.phantom.two))")
+                        row("48V 1 / 2", "\(onOff(s.phantom.one)) / \(onOff(s.phantom.two))")
                     }
+                    // Development only: the published app switches 48V from the mixer screen.
+                    #if DEBUG
                     Section("Write test: 48V on input 2") {
                         row("48V input 2 now", onOff(s.phantom.two))
                         Button(s.phantom.two ? "Switch 48V input 2 OFF" : "Switch 48V input 2 ON") {
@@ -54,6 +56,7 @@ struct DiagnosticsView: View {
                             Text(model.writeStatus).font(.callout)
                         }
                     }
+                    #endif
                 } else {
                     Section("State") {
                         Text("No state received yet.").foregroundStyle(.secondary)

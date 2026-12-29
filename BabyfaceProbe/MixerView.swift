@@ -23,12 +23,16 @@ enum Theme {
 
     static let slotHeight: CGFloat = 44
 
-    /// Group paddings, gaps between groups and gaps between strips, added up across the screen.
-    static let fixedWidth: CGFloat = 3 * 24 + 2 * 14 + 6 * 8
+    /// Group paddings, gaps between groups and gaps between strips, added up across the screen:
+    /// 3 x 24 + 2 x 14 + 8 x 8 = 164. Written as one number, which the compiler checks at once.
+    static let fixedWidth: CGFloat = 164
 
-    /// Width of one strip so that the nine strips and their three groups fill the given width.
+    /// Four inputs, four playback channels, three outputs.
+    static let stripCount: CGFloat = 11
+
+    /// Width of one strip so that the eleven strips and their three groups fill the given width.
     static func stripWidth(forTotal total: CGFloat) -> CGFloat {
-        max(((total - fixedWidth) / 9).rounded(.down), 64)
+        max(((total - fixedWidth) / stripCount).rounded(.down), 54)
     }
 }
 
@@ -212,20 +216,46 @@ struct StripShell<Controls: View, Fader: View>: View {
     let readout: String
     let muted: Bool
     let onMute: () -> Void
+    /// Set for a strip the user can name: the header then shows the name and opens the name panel.
+    var name: String? = nil
+    /// Colour of the column, nil for a plain one.
+    var tint: Color? = nil
+    var onHeader: (() -> Void)? = nil
     @ViewBuilder let controls: () -> Controls
     @ViewBuilder let fader: () -> Fader
 
     var body: some View {
         VStack(spacing: 6) {
-            VStack(spacing: 2) {
-                Text(title)
-                    .font(.system(size: 14, weight: .bold))
-                    .foregroundStyle(Theme.text)
-                Text(subtitle)
-                    .font(.system(size: 11, weight: .medium))
-                    .foregroundStyle(Theme.textDim)
+            if let name, let onHeader {
+                Button(action: onHeader) {
+                    VStack(spacing: 2) {
+                        Text(title)
+                            .font(.system(size: 11, weight: .medium))
+                            .foregroundStyle(Theme.textDim)
+                            .lineLimit(1)
+                        Text(name.isEmpty ? "name" : name)
+                            .font(.system(size: 15, weight: .bold))
+                            .foregroundStyle(name.isEmpty ? Theme.textDim : (tint ?? Theme.text))
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.6)
+                    }
+                    .frame(maxWidth: .infinity)
+                    .frame(height: 38)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("\(title), named \(name.isEmpty ? "nothing yet" : name). Change name and colour")
+            } else {
+                VStack(spacing: 2) {
+                    Text(title)
+                        .font(.system(size: 14, weight: .bold))
+                        .foregroundStyle(Theme.text)
+                    Text(subtitle)
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(Theme.textDim)
+                }
+                .frame(height: 38)
             }
-            .frame(height: 38)
 
             controls()
 
@@ -247,12 +277,19 @@ struct StripShell<Controls: View, Fader: View>: View {
         }
         .padding(8)
         .frame(width: width)
+        .background(tint?.opacity(0.16) ?? Color.clear)
         .background(Theme.strip)
         .clipShape(RoundedRectangle(cornerRadius: 12))
         .overlay(
             RoundedRectangle(cornerRadius: 12)
-                .stroke(highlighted ? Theme.accent : Theme.stripLine, lineWidth: highlighted ? 2 : 1)
+                .stroke(borderColor, lineWidth: (highlighted || tint != nil) ? 2 : 1)
         )
+    }
+
+    private var borderColor: Color {
+        if highlighted { return Theme.accent }
+        if let tint { return tint.opacity(0.9) }
+        return Theme.stripLine
     }
 }
 
@@ -344,7 +381,13 @@ struct InputStripView: View {
             .buttonStyle(.plain)
             .accessibilityLabel("\(input.title), named \(label.name.isEmpty ? "nothing yet" : label.name). Change name and colour")
             .popover(isPresented: $showLabel) {
-                LabelPanel(mixer: mixer, input: input)
+                LabelPanel(
+                    mixer: mixer,
+                    title: input.title,
+                    label: { mixer.label(of: input) },
+                    setName: { mixer.setName($0, of: input) },
+                    setColor: { mixer.setColor($0, of: input) }
+                )
             }
 
             if input.isMic {
@@ -458,18 +501,23 @@ struct InputStripView: View {
 
 /// Popover to name an input and pick the colour of its column.
 struct LabelPanel: View {
+    /// Observed so that the panel follows the changes it makes.
     @ObservedObject var mixer: MixerStore
-    let input: MixInput
+    /// "IN 1", "PB 2"...
+    let title: String
+    let label: () -> InputLabel
+    let setName: (String) -> Void
+    let setColor: (StripColor) -> Void
 
     private let columns = Array(repeating: GridItem(.fixed(48), spacing: 10), count: 5)
 
     var body: some View {
-        let label = mixer.label(of: input)
+        let current = label()
         VStack(alignment: .leading, spacing: 16) {
-            Text("\(input.title) name and colour").font(.headline)
+            Text("\(title) name and colour").font(.headline)
             TextField(
                 "Name, up to \(InputLabel.maxLength) letters",
-                text: Binding(get: { mixer.label(of: input).name }, set: { mixer.setName($0, of: input) })
+                text: Binding(get: { self.label().name }, set: { setName($0) })
             )
             .textFieldStyle(.roundedBorder)
             .textInputAutocapitalization(.characters)
@@ -479,18 +527,18 @@ struct LabelPanel: View {
             LazyVGrid(columns: columns, spacing: 10) {
                 ForEach(StripColor.allCases) { choice in
                     Button {
-                        mixer.setColor(choice, of: input)
+                        setColor(choice)
                     } label: {
                         Circle()
                             .fill(choice.color)
                             .frame(width: 44, height: 44)
                             .overlay(
-                                Circle().stroke(Color.primary, lineWidth: label.color == choice ? 3 : 0).padding(-4)
+                                Circle().stroke(Color.primary, lineWidth: current.color == choice ? 3 : 0).padding(-4)
                             )
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel(choice.title)
-                    .accessibilityAddTraits(label.color == choice ? .isSelected : [])
+                    .accessibilityAddTraits(current.color == choice ? .isSelected : [])
                 }
             }
         }
@@ -499,41 +547,58 @@ struct LabelPanel: View {
     }
 }
 
-// MARK: Playback pair strip
+// MARK: Playback channel strip
 
-struct PairStripView: View {
+struct SourceStripView: View {
     @ObservedObject var mixer: MixerStore
-    let pair: MixPair
+    let source: MixSource
     let width: CGFloat
 
+    @State private var showLabel = false
+
     var body: some View {
-        let cell = mixer.cell(pair, in: mixer.selectedOutput)
+        let cell = mixer.cell(source, in: mixer.selectedOutput)
+        let label = mixer.label(of: source)
+        let tint: Color? = label.color == .gray ? nil : label.color.color
         StripShell(
             width: width,
-            title: pair.title,
-            subtitle: pair.subtitle,
+            title: source.title,
+            subtitle: source.subtitle,
             highlighted: false,
             readout: cell.muted ? "muted" : MixScale.label(cell.dB),
             muted: cell.muted,
-            onMute: { mixer.toggleMute(pair) },
+            onMute: { mixer.toggleMute(source) },
+            name: label.name,
+            tint: tint,
+            onHeader: { showLabel = true },
             controls: {
                 if mixer.selectedOutput == .phones {
-                    StripButton(title: "STEREO", enabled: false) {}
-                } else {
-                    StripButton(title: PairStripView.modeTitle(cell.mode), style: cell.mode == .sum ? .normal : .on) {
-                        mixer.cycleMode(pair)
+                    StripButton(title: cell.pan.title, style: cell.pan == .center ? .normal : .on, tint: tint) {
+                        mixer.cyclePan(source)
                     }
+                    .accessibilityLabel("\(source.title) on PHONES: \(cell.pan.title)")
+                } else {
+                    StripSlotSpacer()
                 }
             },
             fader: {
-                MeterBar(db: mixer.pairPeak(pair))
+                MeterBar(db: mixer.sourcePeak(source))
                 FaderView(
                     value: cell.muted ? MixScale.floorDB : cell.dB,
                     range: MixScale.floorDB ... MixScale.topDB,
-                    label: "\(pair.title) to \(mixer.selectedOutput.title)"
-                ) { mixer.setFader(pair, dB: $0) }
+                    label: "\(source.title) to \(mixer.selectedOutput.title)"
+                ) { mixer.setFader(source, dB: $0) }
             }
         )
+        .popover(isPresented: $showLabel) {
+            LabelPanel(
+                mixer: mixer,
+                title: source.title,
+                label: { mixer.label(of: source) },
+                setName: { mixer.setName($0, of: source) },
+                setColor: { mixer.setColor($0, of: source) }
+            )
+        }
     }
 }
 
@@ -575,16 +640,6 @@ struct GainPanel: View {
         }
         .padding(20)
         .frame(width: 320)
-    }
-}
-
-extension PairStripView {
-    static func modeTitle(_ mode: PairMode) -> String {
-        switch mode {
-        case .sum: return "L + R"
-        case .left: return "LEFT ONLY"
-        case .right: return "RIGHT ONLY"
-        }
     }
 }
 
@@ -649,7 +704,7 @@ struct MixerView: View {
     var body: some View {
         GeometryReader { geo in
             let width = Theme.stripWidth(forTotal: geo.size.width)
-            let leftover = max(geo.size.width - (9 * width + Theme.fixedWidth), 0)
+            let leftover = max(geo.size.width - (Theme.stripCount * width + Theme.fixedWidth), 0)
             VStack(spacing: 10) {
                 // The mix buttons sit exactly above the three output strips.
                 topBar(stripWidth: width, trailing: 12 + leftover)
@@ -661,13 +716,14 @@ struct MixerView: View {
                             }
                         }
                     }
-                    group(
+                    groupBox(
                         "PLAYBACK",
                         hint: mixer.fullMixSent ? "to \(mixer.selectedOutput.title)" : "not sent yet",
-                        hintColor: mixer.fullMixSent ? Theme.textDim : Theme.warning
+                        hintColor: mixer.fullMixSent ? Theme.textDim : Theme.warning,
+                        accessory: { copyMenu }
                     ) {
-                        ForEach(MixPair.allCases) { pair in
-                            PairStripView(mixer: mixer, pair: pair, width: width)
+                        ForEach(MixSource.allCases) { source in
+                            SourceStripView(mixer: mixer, source: source, width: width)
                         }
                     }
                     group("OUTPUTS", hint: "master level") {
@@ -715,24 +771,27 @@ struct MixerView: View {
             Text("The scene will hold the mix on screen and the levels, gains and input settings the Babyface has now.")
         }
         .alert(
-            scenePhantomTitle,
+            sceneConfirmTitle,
             isPresented: Binding(
-                get: { mixer.sceneAwaitingPhantomConfirm != nil },
-                set: { if !$0 { mixer.sceneAwaitingPhantomConfirm = nil } }
+                get: { mixer.sceneAwaitingConfirm != nil },
+                set: { if !$0 { mixer.sceneAwaitingConfirm = nil } }
             )
         ) {
-            Button("Recall with 48V") {
-                if let index = mixer.sceneAwaitingPhantomConfirm { mixer.recallScene(index, allowPhantomOn: true) }
-                mixer.sceneAwaitingPhantomConfirm = nil
+            if let index = mixer.sceneAwaitingConfirm, !mixer.phantomSwitchOns(for: index).isEmpty {
+                Button("Load with 48V") { confirmRecall(allowPhantomOn: true) }
+                Button("Load, keep 48V off") { confirmRecall(allowPhantomOn: false) }
+            } else {
+                Button("Load") { confirmRecall(allowPhantomOn: true) }
             }
-            Button("Recall, keep 48V off") {
-                if let index = mixer.sceneAwaitingPhantomConfirm { mixer.recallScene(index, allowPhantomOn: false) }
-                mixer.sceneAwaitingPhantomConfirm = nil
-            }
-            Button("Cancel", role: .cancel) { mixer.sceneAwaitingPhantomConfirm = nil }
+            Button("Cancel", role: .cancel) { mixer.sceneAwaitingConfirm = nil }
         } message: {
-            Text("Check what is plugged into these inputs before switching phantom power on.")
+            Text(sceneConfirmMessage)
         }
+    }
+
+    private func confirmRecall(allowPhantomOn: Bool) {
+        if let index = mixer.sceneAwaitingConfirm { mixer.recallScene(index, allowPhantomOn: allowPhantomOn) }
+        mixer.sceneAwaitingConfirm = nil
     }
 
     private var phantomTitle: String {
@@ -740,10 +799,23 @@ struct MixerView: View {
         return "Switch 48V on input \(request.inputIndex + 1) \(request.target ? "ON" : "OFF")?"
     }
 
-    private var scenePhantomTitle: String {
-        guard let index = mixer.sceneAwaitingPhantomConfirm else { return "Scene" }
+    private var sceneConfirmTitle: String {
+        guard let index = mixer.sceneAwaitingConfirm else { return "Scene" }
+        return "Load scene \(index + 1)?"
+    }
+
+    /// What the scene would do that needs a look first: outputs that get much louder, 48V switched on.
+    private var sceneConfirmMessage: String {
+        guard let index = mixer.sceneAwaitingConfirm else { return "" }
+        var lines = mixer.loudRises(for: index).map { rise in
+            let from = rise.fromDB.map { String(format: "%.1f dB", $0) } ?? "muted"
+            return "\(rise.output.title) goes from \(from) to \(String(format: "%.1f dB", rise.toDB))."
+        }
         let inputs = mixer.phantomSwitchOns(for: index).map { "input \($0 + 1)" }.joined(separator: " and ")
-        return "Scene \(index + 1) switches 48V ON for \(inputs)"
+        if !inputs.isEmpty {
+            lines.append("48V switches ON for \(inputs). Check what is plugged in first.")
+        }
+        return lines.joined(separator: "\n")
     }
 
     private func askPhantom(_ inputIndex: Int, _ target: Bool) {
@@ -893,18 +965,55 @@ struct MixerView: View {
         }
     }
 
+    /// Copies the mix on screen into one of the two other mixes, or into both.
+    private var copyMenu: some View {
+        let from = mixer.selectedOutput
+        let others = MixOutput.allCases.filter { $0 != from }
+        let bothTitle = others.map(\.title).joined(separator: " and ")
+        return Menu {
+            ForEach(others) { target in
+                Button("Copy MIX \(from.title) to \(target.title)") { mixer.copyMix(to: [target]) }
+            }
+            Button("Copy MIX \(from.title) to \(bothTitle)") {
+                mixer.copyMix(to: others)
+            }
+        } label: {
+            Text("COPY TO\u{2026}")
+                .font(.system(size: 11, weight: .bold))
+                .foregroundStyle(Theme.text)
+                .lineLimit(1)
+                .padding(.horizontal, 8)
+                .frame(height: 22)
+                .background(Theme.button)
+                .clipShape(RoundedRectangle(cornerRadius: 6))
+                .overlay(RoundedRectangle(cornerRadius: 6).stroke(Theme.buttonLine, lineWidth: 1))
+        }
+        .accessibilityLabel("Copy the mix of \(from.title) to another mix")
+    }
+
     private func group<Content: View>(
         _ title: String,
         hint: String,
         hintColor: Color = Theme.textDim,
         @ViewBuilder content: () -> Content
     ) -> some View {
+        groupBox(title, hint: hint, hintColor: hintColor, accessory: { EmptyView() }, content: content)
+    }
+
+    private func groupBox<Accessory: View, Content: View>(
+        _ title: String,
+        hint: String,
+        hintColor: Color = Theme.textDim,
+        @ViewBuilder accessory: () -> Accessory,
+        @ViewBuilder content: () -> Content
+    ) -> some View {
         VStack(alignment: .leading, spacing: 8) {
-            HStack(alignment: .firstTextBaseline) {
+            HStack(alignment: .center, spacing: 8) {
                 Text(title)
                     .font(.system(size: 13, weight: .bold))
                     .foregroundStyle(Theme.text)
                     .lineLimit(1)
+                accessory()
                 Spacer(minLength: 4)
                 Text(hint)
                     .font(.system(size: 12, weight: hintColor == Theme.warning ? .bold : .medium))
@@ -912,6 +1021,7 @@ struct MixerView: View {
                     .lineLimit(1)
                     .minimumScaleFactor(0.7)
             }
+            .frame(height: 22)
             HStack(alignment: .top, spacing: 8) {
                 content()
             }

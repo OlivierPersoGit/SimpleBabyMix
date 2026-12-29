@@ -20,6 +20,10 @@ nonisolated final class MIDIEngine: @unchecked Sendable {
     /// Bytes of the SysEx being received. Touched only on the CoreMIDI receive thread.
     private var sysexBuffer: [UInt8] = []
 
+    /// Longest SysEx kept. The unit's longest message is about 230 bytes. A longer one is dropped,
+    /// so a source that starts a message and never ends it cannot fill the memory.
+    static let maxSysExLength = 1024
+
     /// Called on a CoreMIDI thread with one complete SysEx, F0 ... F7.
     var onSysEx: (@Sendable ([UInt8]) -> Void)?
     /// Called on a CoreMIDI thread when devices appear or disappear.
@@ -28,17 +32,17 @@ nonisolated final class MIDIEngine: @unchecked Sendable {
     private(set) var startError: String?
 
     init() {
-        var status = MIDIClientCreateWithBlock("BabyfaceProbe" as CFString, &client) { [weak self] _ in
+        var status = MIDIClientCreateWithBlock("SimpleBabyMix" as CFString, &client) { [weak self] _ in
             self?.onSetupChanged?()
         }
         if status != noErr { startError = "MIDIClientCreate failed (\(status))"; return }
 
-        status = MIDIInputPortCreateWithProtocol(client, "BabyfaceProbe In" as CFString, ._1_0, &inPort) { [weak self] eventList, _ in
+        status = MIDIInputPortCreateWithProtocol(client, "SimpleBabyMix In" as CFString, ._1_0, &inPort) { [weak self] eventList, _ in
             self?.receive(eventList)
         }
         if status != noErr { startError = "Input port failed (\(status))"; return }
 
-        status = MIDIOutputPortCreate(client, "BabyfaceProbe Out" as CFString, &outPort)
+        status = MIDIOutputPortCreate(client, "SimpleBabyMix Out" as CFString, &outPort)
         if status != noErr { startError = "Output port failed (\(status))" }
     }
 
@@ -174,9 +178,15 @@ nonisolated final class MIDIEngine: @unchecked Sendable {
         case 1:
             sysexBuffer = [0xF0] + bytes
         case 2:
-            if !sysexBuffer.isEmpty { sysexBuffer.append(contentsOf: bytes) }
+            guard !sysexBuffer.isEmpty else { break }
+            if sysexBuffer.count + bytes.count > Self.maxSysExLength {
+                // Too long: dropped. The rest of it is ignored until the next start.
+                sysexBuffer.removeAll(keepingCapacity: true)
+            } else {
+                sysexBuffer.append(contentsOf: bytes)
+            }
         case 3:
-            if !sysexBuffer.isEmpty {
+            if !sysexBuffer.isEmpty, sysexBuffer.count + bytes.count < Self.maxSysExLength {
                 sysexBuffer.append(contentsOf: bytes)
                 sysexBuffer.append(0xF7)
                 onSysEx?(sysexBuffer)
