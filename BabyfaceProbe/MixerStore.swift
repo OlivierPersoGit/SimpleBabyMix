@@ -43,29 +43,43 @@ nonisolated enum MixOutput: Int, CaseIterable, Identifiable, Codable, Sendable {
     }
 }
 
-/// The stereo pairs coming back from the iPad over USB. PB 1/2 is the main output of Loopy Pro.
-nonisolated enum MixPair: Int, CaseIterable, Identifiable, Codable, Sendable {
-    case pb12, pb34
+/// The four channels coming back from the iPad over USB, each with its own strip.
+/// PB 1 and PB 2 are the main stereo output of Loopy Pro.
+nonisolated enum MixSource: Int, CaseIterable, Identifiable, Codable, Sendable {
+    case pb1, pb2, pb3, pb4
 
     var id: Int { rawValue }
 
+    var title: String { "PB \(rawValue + 1)" }
+    var subtitle: String { "USB \(rawValue + 1)" }
+
+    /// Source number of the mixer cells, which is also the index of the peak meter.
+    var hardwareSource: Int { 12 + rawValue }
+
+    /// Where the channel sits on PHONES unless told otherwise: odd channels left, even channels right,
+    /// which is plain stereo.
+    var defaultPan: Pan { rawValue % 2 == 0 ? .left : .right }
+}
+
+/// Where a playback channel sits on PHONES, the only stereo output.
+nonisolated enum Pan: String, Codable, Sendable {
+    case center, left, right
+
+    var next: Pan {
+        switch self {
+        case .center: return .left
+        case .left: return .right
+        case .right: return .center
+        }
+    }
+
     var title: String {
         switch self {
-        case .pb12: return "PB 1/2"
-        case .pb34: return "PB 3/4"
+        case .center: return "CENTER"
+        case .left: return "LEFT"
+        case .right: return "RIGHT"
         }
     }
-
-    var subtitle: String {
-        switch self {
-        case .pb12: return "USB 1 + 2"
-        case .pb34: return "USB 3 + 4"
-        }
-    }
-
-    /// Source numbers of the mixer cells, which are also the indices of the peak meters.
-    var leftSource: Int { self == .pb12 ? 12 : 14 }
-    var rightSource: Int { self == .pb12 ? 13 : 15 }
 }
 
 /// The four hardware inputs. They are preamps here: they go to the iPad, never straight to an output.
@@ -117,30 +131,26 @@ nonisolated enum MixScale {
     }
 }
 
-/// Which side of a stereo pair feeds a mono output. Adding both sides of the same sound raises it by 6 dB;
-/// one side alone does not.
-nonisolated enum PairMode: String, Codable, Sendable {
-    case sum, left, right
-
-    var next: PairMode {
-        switch self {
-        case .sum: return .left
-        case .left: return .right
-        case .right: return .sum
-        }
-    }
-}
-
-/// One cell of the mix: what one pair sends to one output. A muted cell keeps its level to return to.
+/// One cell of the mix: what one playback channel sends to one output.
+/// A muted cell keeps its level to return to.
 nonisolated struct MixCell: Codable, Sendable {
     var dB: Double = MixScale.floorDB
     var muted: Bool = false
-    /// Used on the mono outputs only. PHONES always stays stereo.
-    var mode: PairMode = .sum
+    /// Used on PHONES only. OUT 1 and OUT 2 are mono.
+    var pan: Pan = .center
+}
+
+/// A cell as it may be found in storage: the present shape, or the one from before v0.17,
+/// when a cell was a stereo pair with a mode for the mono outputs.
+private nonisolated struct StoredCell: Decodable {
+    var dB: Double
+    var muted: Bool
+    var pan: Pan?
+    var mode: String?
 }
 
 nonisolated struct MixDocument: Codable, Sendable {
-    /// cells[output][pair]
+    /// cells[output][source]
     var cells: [[MixCell]]
     /// Level an output returns to when its mute is released, in dB.
     var outputMemoryDB: [Double]
@@ -160,7 +170,8 @@ nonisolated struct MixDocument: Codable, Sendable {
     /// Documents saved before the filters existed have no filter keys: they load with the filters off.
     init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
-        cells = try container.decode([[MixCell]].self, forKey: .cells)
+        let stored = try container.decode([[StoredCell]].self, forKey: .cells)
+        cells = stored.enumerated().map { MixDocument.row(from: $0.element, isPhones: $0.offset == MixOutput.phones.rawValue) }
         outputMemoryDB = try container.decode([Double].self, forKey: .outputMemoryDB)
         let low = try container.decodeIfPresent([Bool].self, forKey: .lowCut) ?? []
         let high = try container.decodeIfPresent([Bool].self, forKey: .highCut) ?? []
@@ -168,18 +179,43 @@ nonisolated struct MixDocument: Codable, Sendable {
         highCut = high.count == 4 ? high : [false, false, false, false]
     }
 
+    /// One output's row of cells. A row saved before v0.17 has two stereo pairs: each pair becomes
+    /// two channels that sound the same as before.
+    private static func row(from stored: [StoredCell], isPhones: Bool) -> [MixCell] {
+        guard stored.count == 2 else {
+            return stored.enumerated().map { index, cell in
+                let fallback = MixSource(rawValue: index)?.defaultPan ?? .center
+                return MixCell(dB: cell.dB, muted: cell.muted, pan: cell.pan ?? fallback)
+            }
+        }
+        var row: [MixCell] = []
+        for pair in stored {
+            var left = MixCell(dB: pair.dB, muted: pair.muted, pan: .left)
+            var right = MixCell(dB: pair.dB, muted: pair.muted, pan: .right)
+            if !isPhones {
+                // "Right only" silenced the left side, "left only" the right side.
+                if pair.mode == "right" { left.dB = MixScale.floorDB }
+                if pair.mode == "left" { right.dB = MixScale.floorDB }
+            }
+            row.append(left)
+            row.append(right)
+        }
+        return row
+    }
+
     static func initial() -> MixDocument {
-        var cells = Array(repeating: Array(repeating: MixCell(), count: MixPair.allCases.count),
+        var cells = Array(repeating: MixSource.allCases.map { MixCell(pan: $0.defaultPan) },
                           count: MixOutput.allCases.count)
         // A careful start: nothing goes to the XLR outputs until a fader is raised.
         // The main pair of the iPad is audible on the headphones.
-        cells[MixOutput.phones.rawValue][MixPair.pb12.rawValue].dB = -6
+        cells[MixOutput.phones.rawValue][MixSource.pb1.rawValue].dB = -6
+        cells[MixOutput.phones.rawValue][MixSource.pb2.rawValue].dB = -6
         return MixDocument(cells: cells, outputMemoryDB: Array(repeating: -20, count: MixOutput.allCases.count))
     }
 
     var isWellFormed: Bool {
         cells.count == MixOutput.allCases.count
-            && cells.allSatisfy { $0.count == MixPair.allCases.count }
+            && cells.allSatisfy { $0.count == MixSource.allCases.count }
             && outputMemoryDB.count == MixOutput.allCases.count
     }
 }
@@ -220,18 +256,27 @@ final class MixerStore: ObservableObject {
     /// Name and colour of the four inputs.
     @Published private(set) var inputLabels: [InputLabel] = InputLabel.defaults()
 
+    /// Name and colour of the four playback channels. They start unnamed and grey.
+    @Published private(set) var sourceLabels: [InputLabel] = Array(
+        repeating: InputLabel(name: "", color: .gray), count: MixSource.allCases.count)
+
     /// The three scenes. nil is an empty slot.
     @Published private(set) var scenes: [MixScene?] = [nil, nil, nil]
     /// The scene slot the LOAD and SAVE buttons act on.
     @Published var selectedScene = 0
     /// The scene loaded or saved last, if any.
     @Published var activeScene: Int?
-    /// A scene whose recall would switch 48V on and therefore waits for a confirmation.
-    @Published var sceneAwaitingPhantomConfirm: Int?
+    /// A scene whose recall would switch 48V on, or raise an output by more than `loudJumpDB`,
+    /// and therefore waits for a confirmation.
+    @Published var sceneAwaitingConfirm: Int?
+
+    /// An output that a recall would raise by more than this asks for a confirmation first.
+    static let loudJumpDB: Double = 10
 
     private static let storageKey = "mix.document.v3"
     private static let scenesKey = "mix.scenes.v1"
     private static let labelsKey = "input.labels.v1"
+    private static let sourceLabelsKey = "playback.labels.v1"
 
     init() {
         if let data = UserDefaults.standard.data(forKey: Self.storageKey),
@@ -245,6 +290,11 @@ final class MixerStore: ObservableObject {
            let saved = try? JSONDecoder().decode([InputLabel].self, from: data),
            saved.count == MixInput.allCases.count {
             inputLabels = saved
+        }
+        if let data = UserDefaults.standard.data(forKey: Self.sourceLabelsKey),
+           let saved = try? JSONDecoder().decode([InputLabel].self, from: data),
+           saved.count == MixSource.allCases.count {
+            sourceLabels = saved
         }
         if let data = UserDefaults.standard.data(forKey: Self.scenesKey),
            let saved = try? JSONDecoder().decode([String: MixScene].self, from: data) {
@@ -289,6 +339,28 @@ final class MixerStore: ObservableObject {
         saveLabels()
     }
 
+    // MARK: Playback names and colours
+
+    func label(of source: MixSource) -> InputLabel {
+        sourceLabels[source.rawValue]
+    }
+
+    private func saveSourceLabels() {
+        if let data = try? JSONEncoder().encode(sourceLabels) {
+            UserDefaults.standard.set(data, forKey: Self.sourceLabelsKey)
+        }
+    }
+
+    func setName(_ name: String, of source: MixSource) {
+        sourceLabels[source.rawValue].name = String(name.prefix(InputLabel.maxLength))
+        saveSourceLabels()
+    }
+
+    func setColor(_ color: StripColor, of source: MixSource) {
+        sourceLabels[source.rawValue].color = color
+        saveSourceLabels()
+    }
+
     // MARK: Sending, at most about twenty-five updates per second for each control
 
     private func queue(_ key: String, _ messages: [[UInt8]]) {
@@ -323,8 +395,8 @@ final class MixerStore: ObservableObject {
 
     // MARK: Mix cells
 
-    func cell(_ pair: MixPair, in output: MixOutput) -> MixCell {
-        doc.cells[output.rawValue][pair.rawValue]
+    func cell(_ source: MixSource, in output: MixOutput) -> MixCell {
+        doc.cells[output.rawValue][source.rawValue]
     }
 
     private func level(of cell: MixCell) -> UInt32 {
@@ -332,63 +404,77 @@ final class MixerStore: ObservableObject {
     }
 
     /// Level of one hardware cell, as this mix wants it.
-    /// On OUT 1 and OUT 2, which are mono, both sides of a pair are added.
-    /// On PHONES the pair stays stereo: left to the left ear, right to the right ear.
+    /// OUT 1 and OUT 2 are mono: each playback channel simply has its level.
+    /// On PHONES a channel goes to the left ear, the right ear, or both.
     /// Every other source, the four inputs among them, is off: inputs go to the iPad only.
     private func wantedLevel(hardwareSource: Int, cellOutput: Int, output: MixOutput) -> UInt32 {
-        for pair in MixPair.allCases {
-            let entry = cell(pair, in: output)
-            let value = level(of: entry)
-            if hardwareSource == pair.leftSource {
-                if output == .phones { return cellOutput == 2 ? value : 0 }
-                return entry.mode == .right ? 0 : value
-            }
-            if hardwareSource == pair.rightSource {
-                if output == .phones { return cellOutput == 3 ? value : 0 }
-                return entry.mode == .left ? 0 : value
-            }
+        guard let source = MixSource.allCases.first(where: { $0.hardwareSource == hardwareSource }) else { return 0 }
+        let entry = cell(source, in: output)
+        let value = level(of: entry)
+        guard output == .phones else { return value }
+        switch entry.pan {
+        case .center: return value
+        case .left: return cellOutput == 2 ? value : 0
+        case .right: return cellOutput == 3 ? value : 0
         }
-        return 0
     }
 
-    /// On a mono output: both sides added, the left side alone, or the right side alone.
-    func cycleMode(_ pair: MixPair) {
-        let output = selectedOutput
-        guard output != .phones else { return }
-        doc.cells[output.rawValue][pair.rawValue].mode = cell(pair, in: output).mode.next
-        save()
-        queue("cell.\(output.rawValue).\(pair.rawValue)", cellMessages(pair, in: output))
+    private func cellMessages(_ source: MixSource, in output: MixOutput) -> [[UInt8]] {
+        output.cellOutputs.compactMap { cellOutput in
+            let value = wantedLevel(hardwareSource: source.hardwareSource, cellOutput: cellOutput, output: output)
+            return BabyfaceCodec.setMixer(output: cellOutput, source: source.hardwareSource, level: value)
+        }
     }
 
-    private func cellMessages(_ pair: MixPair, in output: MixOutput) -> [[UInt8]] {
-        var messages: [[UInt8]] = []
-        for cellOutput in output.cellOutputs {
-            for hardwareSource in [pair.leftSource, pair.rightSource] {
-                let value = wantedLevel(hardwareSource: hardwareSource, cellOutput: cellOutput, output: output)
-                if let message = BabyfaceCodec.setMixer(output: cellOutput, source: hardwareSource, level: value) {
-                    messages.append(message)
-                }
-            }
-        }
-        return messages
+    private func sendCell(_ source: MixSource, in output: MixOutput) {
+        queue("cell.\(output.rawValue).\(source.rawValue)", cellMessages(source, in: output))
     }
 
     /// Moves a fader of the mix on screen. Moving the fader of a muted cell releases the mute.
-    func setFader(_ pair: MixPair, dB: Double) {
+    func setFader(_ source: MixSource, dB: Double) {
         let output = selectedOutput
         let clamped = min(max(dB, MixScale.floorDB), MixScale.topDB)
-        doc.cells[output.rawValue][pair.rawValue].dB = clamped
-        doc.cells[output.rawValue][pair.rawValue].muted = false
+        doc.cells[output.rawValue][source.rawValue].dB = clamped
+        doc.cells[output.rawValue][source.rawValue].muted = false
         save()
-        queue("cell.\(output.rawValue).\(pair.rawValue)", cellMessages(pair, in: output))
+        sendCell(source, in: output)
     }
 
-    /// Mute of one pair in the mix on screen only. The level is kept and comes back on the second press.
-    func toggleMute(_ pair: MixPair) {
+    /// Mute of one channel in the mix on screen only. The level is kept and comes back on the second press.
+    func toggleMute(_ source: MixSource) {
         let output = selectedOutput
-        doc.cells[output.rawValue][pair.rawValue].muted.toggle()
+        doc.cells[output.rawValue][source.rawValue].muted.toggle()
         save()
-        queue("cell.\(output.rawValue).\(pair.rawValue)", cellMessages(pair, in: output))
+        sendCell(source, in: output)
+    }
+
+    /// On PHONES: both ears, the left ear, or the right ear.
+    func cyclePan(_ source: MixSource) {
+        let output = MixOutput.phones
+        doc.cells[output.rawValue][source.rawValue].pan = cell(source, in: output).pan.next
+        save()
+        sendCell(source, in: output)
+    }
+
+    /// Copies the faders and mutes of the mix on screen into other mixes, and sends them.
+    /// The place of each channel on PHONES and the master level of the outputs are left as they are.
+    func copyMix(to destinations: [MixOutput]) {
+        let from = selectedOutput
+        let targets = destinations.filter { $0 != from }
+        guard !targets.isEmpty else { return }
+        for target in targets {
+            for source in MixSource.allCases {
+                let original = cell(source, in: from)
+                doc.cells[target.rawValue][source.rawValue].dB = original.dB
+                doc.cells[target.rawValue][source.rawValue].muted = original.muted
+            }
+        }
+        save()
+        for target in targets {
+            for source in MixSource.allCases { sendCell(source, in: target) }
+        }
+        let names = targets.map(\.title).joined(separator: " and ")
+        probe?.note("MIX \(from.title) copied to \(names)")
     }
 
     // MARK: Input filters
@@ -497,13 +583,28 @@ final class MixerStore: ObservableObject {
         }
     }
 
-    /// Recalls a scene. If it would switch 48V on, it first waits for a confirmation.
+    /// Outputs this scene would raise by more than `loudJumpDB`: the level now (nil when muted) and the level after.
+    /// An output whose level is not known yet counts as muted.
+    func loudRises(for index: Int) -> [(output: MixOutput, fromDB: Double?, toDB: Double)] {
+        guard (0 ..< 3).contains(index), let scene = scenes[index] else { return [] }
+        return MixOutput.allCases.compactMap { output in
+            let target = min(max(scene.outputRaw[output.rawValue], 0), BabyfaceCodec.outputUnityRaw)
+            guard target > 62 else { return nil }      // raw 62 and below is silence: the scene leaves it silent
+            let now = outputRaw(output) ?? 0
+            let nowAudible = now > 62
+            let rise = Double(target - max(now, 62)) / 2.0
+            guard rise > Self.loudJumpDB else { return nil }
+            return (output, nowAudible ? BabyfaceCodec.outputDB(raw: now) : nil, BabyfaceCodec.outputDB(raw: target))
+        }
+    }
+
+    /// Recalls a scene. If it would switch 48V on or make an output much louder, it first waits for a confirmation.
     func requestRecall(_ index: Int) {
         guard (0 ..< 3).contains(index), scenes[index] != nil else { return }
-        if phantomSwitchOns(for: index).isEmpty {
+        if phantomSwitchOns(for: index).isEmpty && loudRises(for: index).isEmpty {
             recallScene(index, allowPhantomOn: true)
         } else {
-            sceneAwaitingPhantomConfirm = index
+            sceneAwaitingConfirm = index
         }
     }
 
@@ -543,11 +644,9 @@ final class MixerStore: ObservableObject {
 
     // MARK: Meters
 
-    /// The louder side of a pair.
-    func pairPeak(_ pair: MixPair) -> Double? {
-        guard let peaks = probe?.peaks, pair.rightSource < peaks.all.count else { return nil }
-        let values = [peaks.all[pair.leftSource], peaks.all[pair.rightSource]].compactMap { $0 }
-        return values.max()
+    func sourcePeak(_ source: MixSource) -> Double? {
+        guard let peaks = probe?.peaks, source.hardwareSource < peaks.all.count else { return nil }
+        return peaks.all[source.hardwareSource]
     }
 
     func outputPeak(_ output: MixOutput) -> Double? {
